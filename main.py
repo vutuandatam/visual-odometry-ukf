@@ -6,6 +6,7 @@ from tqdm import tqdm
 from src.data_loader import KITTIDataset
 from src.features import ORBMatcher
 from src.stereo_vo import StereoVO
+from src.ukf import UKF
 from src.visualizer import plot_trajectory, compare_trajectories
 
 
@@ -54,8 +55,55 @@ def main():
         else:
             plot_trajectory(estimated, title=f"VO Trajectory — seq {args.seq}", save_path=args.save)
 
-    else:
-        print("UKF mode not implemented yet — coming in Week 3.")
+    elif args.mode == "ukf":
+        matcher = ORBMatcher(n_features=2000, ratio_thresh=0.75)
+        vo = StereoVO(K=dataset.K, baseline=dataset.baseline, matcher=matcher)
+        ukf = UKF()
+
+        vo_positions = []
+        ukf_positions = []
+
+        prev_ts = None
+        for i in tqdm(range(len(dataset)), desc="Running VO+UKF"):
+            left, right = dataset.get_frame(i)
+            _, _, T_vo = vo.update(left, right)
+            vo_positions.append(T_vo[:3, 3].copy())
+
+            # dt from timestamps; fall back to 0.1s (10 Hz) if unavailable
+            ts = dataset.timestamps[i] if dataset.timestamps is not None else i * 0.1
+            dt = (ts - prev_ts) if prev_ts is not None else 0.1
+            prev_ts = ts
+
+            # No IMU data in odometry split — predict with zero accel/gyro
+            # (UKF acts as a smoother in this mode)
+            if i > 0:
+                ukf.predict(accel=np.zeros(3), gyro=np.zeros(3), dt=dt)
+
+            ukf.update(T_vo)
+            ukf_positions.append(ukf.position.copy())
+
+        vo_positions = np.array(vo_positions)
+        ukf_positions = np.array(ukf_positions)
+
+        if dataset.poses_gt is not None:
+            gt = dataset.gt_positions
+            fig, ax = __import__("matplotlib.pyplot", fromlist=["subplots"]).subplots(figsize=(12, 9))
+            ax.plot(gt[:, 0], gt[:, 2], "g-", lw=2, label="Ground Truth")
+            ax.plot(vo_positions[:, 0], vo_positions[:, 2], "b--", lw=1.5, label="VO only")
+            ax.plot(ukf_positions[:, 0], ukf_positions[:, 2], "r-", lw=1.5, label="VO + UKF")
+            ax.set_xlabel("X (m)"); ax.set_ylabel("Z (m)")
+            ax.set_title(f"Trajectory — seq {args.seq}")
+            ax.legend(); ax.set_aspect("equal"); ax.grid(True, alpha=0.3)
+            import matplotlib.pyplot as plt
+            plt.tight_layout()
+            if args.save:
+                plt.savefig(args.save, dpi=150); print(f"Saved: {args.save}")
+            else:
+                plt.show()
+            plt.close()
+        else:
+            compare_trajectories(vo_positions, ukf_positions,
+                                 labels=("VO only", "VO + UKF"), save_path=args.save)
 
 
 if __name__ == "__main__":
