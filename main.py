@@ -8,6 +8,7 @@ from src.features import ORBMatcher
 from src.stereo_vo import StereoVO
 from src.ukf import UKF
 from src.visualizer import plot_trajectory, compare_trajectories
+from src.evaluation import ate, rpe, print_results
 
 
 def main():
@@ -37,16 +38,20 @@ def main():
         matcher = ORBMatcher(n_features=2000, ratio_thresh=0.75)
         vo = StereoVO(K=dataset.K, baseline=dataset.baseline, matcher=matcher)
 
-        estimated = []
+        poses_est = []
         for i in tqdm(range(len(dataset)), desc="Running VO"):
             left, right = dataset.get_frame(i)
             _, _, T = vo.update(left, right)
-            estimated.append(T[:3, 3].copy())
+            poses_est.append(T.copy())
 
-        estimated = np.array(estimated)
+        poses_est = np.array(poses_est)
+        estimated = poses_est[:, :3, 3]
 
         if dataset.poses_gt is not None:
             gt = dataset.gt_positions
+            ate_res = ate(estimated, gt)
+            rpe_res = rpe(poses_est, dataset.poses_gt)
+            print_results(args.seq, "VO", ate_res, rpe_res)
             compare_trajectories(
                 gt, estimated,
                 labels=("Ground Truth", "VO"),
@@ -87,6 +92,14 @@ def main():
 
         if dataset.poses_gt is not None:
             gt = dataset.gt_positions
+            ate_vo  = ate(vo_positions, gt)
+            ate_ukf = ate(ukf_positions, gt)
+            print(f"\n{'='*55}")
+            print(f"  Seq {args.seq}  —  ATE RMSE comparison (Umeyama-aligned)")
+            print(f"{'='*55}")
+            print(f"  VO only   : {ate_vo['rmse']:.4f} m   (mean {ate_vo['mean']:.4f} m)")
+            print(f"  VO + UKF  : {ate_ukf['rmse']:.4f} m   (mean {ate_ukf['mean']:.4f} m)")
+            print(f"{'='*55}")
             fig, ax = __import__("matplotlib.pyplot", fromlist=["subplots"]).subplots(figsize=(12, 9))
             ax.plot(gt[:, 0], gt[:, 2], "g-", lw=2, label="Ground Truth")
             ax.plot(vo_positions[:, 0], vo_positions[:, 2], "b--", lw=1.5, label="VO only")
